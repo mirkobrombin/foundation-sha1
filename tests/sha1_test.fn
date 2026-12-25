@@ -1,0 +1,107 @@
+package sha1
+
+import std.bytes
+import std.fs
+import std.parse
+import std.text
+import vec
+
+fn hex(data bytes.Bytes) String {
+    const digits = "0123456789abcdef"
+    var out = ""
+    var at u64 = 0
+    while at < lengthOf(data) {
+        const byte = byteAt(data, at)
+        out += cut(digits, byte / 16, byte / 16 + 1) +
+            cut(digits, byte % 16, byte % 16 + 1)
+        at += 1
+    }
+    out
+}
+
+fn cut(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else {
+        panic("slice")
+    }
+    part
+}
+
+fn sample(size u64) own bytes.Bytes {
+    var out = builderOf(size + 1)
+    var at u64 = 0
+    while at < size {
+        writeByte(&out, (at * 7 + size) % 256)
+        at += 1
+    }
+    finished(&out)
+}
+
+fn cellsOf(line String) vec.Vec<String> {
+    var cells = vec.New<String>()
+    var start u64 = 0
+    var at u64 = 0
+    const whole = line + " "
+    while at < text.ByteLen(whole) {
+        if cut(whole, at, at + 1) == " " {
+            cells.Push(cut(whole, start, at))
+            start = at + 1
+        }
+        at += 1
+    }
+    cells
+}
+
+fn cell(cells vec.Vec<String>, index usize) String {
+    const out = cells.At(index, text.Copy) else {
+        panic("cell")
+    }
+    out
+}
+
+fn checkLine(line String) void {
+    const cells = cellsOf(line)
+    const size = parse.U64(cell(cells, 0)) else {
+        panic("size")
+    }
+    const data = sample(size)
+    if hex(Sum(data)) != cell(cells, 1) {
+        panic("digest of " + line)
+    }
+    if hex(Hmac(sample(size % 200), data)) != cell(cells, 2) {
+        panic("code of " + line)
+    }
+}
+
+test "digests and codes are those of Python" {
+    const all = fs.ReadTextSync("testdata/python.txt", 65536) else {
+        panic("cannot read the samples")
+    }
+    var start u64 = 0
+    var at u64 = 0
+    var count = 0
+    while at < text.ByteLen(all) {
+        if cut(all, at, at + 1) == "\n" {
+            checkLine(cut(all, start, at))
+            start = at + 1
+            count += 1
+        }
+        at += 1
+    }
+    expect(count == 145)
+}
+
+test "data may come in parts" {
+    const short = "a9993e364706816aba3e25717850c26c9cd0d89d"
+    expect(hex(Sum(bytes.FromText("abc"))) == short)
+    var hasher = New()
+    const part = bytes.FromText("aaaaaaaaaaaaaaaaaaaaaaaaa")
+    var at = 0
+    while at < 40000 {
+        hasher.Write(part)
+        at += 1
+    }
+    const million = "34aa973cd4c4daa4f61eeb2bdbad27316534016f"
+    expect(hex(hasher.Sum()) == million)
+    // Asking does not change what is held.
+    expect(hex(hasher.Sum()) == million)
+}

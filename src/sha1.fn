@@ -1,0 +1,208 @@
+package sha1
+
+import bitops
+import std.bytes
+import vec
+
+// Makes the digest of data that comes in parts.
+struct Hasher {
+    state vec.Words
+    plan vec.Words
+    // Holds how many bytes of the present block are read.
+    filled u64
+    total u64
+
+    // Adds the next part of the data.
+    fn Write(&self, data bytes.Bytes) void {
+        const size = lengthOf(data)
+        var at u64 = 0
+        while at < size {
+            self.take(byteAt(data, at))
+            at += 1
+        }
+        self.total += size
+    }
+
+    fn take(&self, byte u64) void {
+        const place = usize.From(self.filled / 4)
+        const held = self.plan.At(place)
+        self.plan.Set(place, held | (byte << (24 - self.filled % 4 * 8)))
+        self.filled += 1
+        if self.filled == 64 {
+            const plan = replace self.plan with blank()
+            mix(&self.state, plan)
+            self.filled = 0
+        }
+    }
+
+    // Returns the digest of everything added so far. More can be added after.
+    fn Sum(self) own bytes.Bytes {
+        var last = Hasher {
+            state = self.state.Copy()
+            plan = self.plan.Copy()
+            filled = self.filled
+            total = self.total
+        }
+        last.close()
+        digestOf(last.state)
+    }
+
+    fn close(&self) void {
+        const bits = (self.total & 2305843009213693951) << 3
+        self.take(128)
+        while self.filled != 56 {
+            self.take(0)
+        }
+        var at u64 = 0
+        while at < 8 {
+            self.take((bits >> (56 - at * 8)) & 255)
+            at += 1
+        }
+    }
+}
+
+fn blank() vec.Words {
+    var out = vec.NewWords()
+    out.Resize(16, 0)
+    out
+}
+
+fn digestOf(state vec.Words) own bytes.Bytes {
+    var out = builderOf(20)
+    var at u64 = 0
+    while at < 20 {
+        const word = state.At(usize.From(at / 4))
+        writeByte(&out, (word >> (24 - at % 4 * 8)) & 255)
+        at += 1
+    }
+    finished(&out)
+}
+
+fn builderOf(size u64) own bytes.Builder {
+    const out = bytes.NewBuilder(size) else {
+        panic("out of memory")
+    }
+    out
+}
+
+fn writeByte(&into bytes.Builder, value u64) void {
+    into.WriteByte(value) else {
+        panic("out of memory")
+    }
+}
+
+fn finished(&from bytes.Builder) own bytes.Bytes {
+    const out = from.Finish() else {
+        panic("out of memory")
+    }
+    out
+}
+
+fn lengthOf(data bytes.Bytes) u64 {
+    const size = data.Len() else {
+        panic("closed bytes")
+    }
+    size
+}
+
+fn byteAt(data bytes.Bytes, at u64) u64 {
+    const value = data.At(at) else {
+        panic("closed bytes")
+    }
+    value
+}
+
+// Starts a digest.
+fn New() Hasher {
+    var state = vec.NewWords()
+    state.Push(0x67452301)
+    state.Push(0xEFCDAB89)
+    state.Push(0x98BADCFE)
+    state.Push(0x10325476)
+    state.Push(0xC3D2E1F0)
+    Hasher { state = state plan = blank() filled = 0 total = 0 }
+}
+
+// Returns the digest of data that is all there.
+fn Sum(data bytes.Bytes) own bytes.Bytes {
+    var hasher = New()
+    hasher.Write(data)
+    hasher.Sum()
+}
+
+// Returns the message authentication code of RFC 2104: only who holds the
+// key can make it. Compare codes with `bytes.ConstantTimeEqual`.
+fn Hmac(key bytes.Bytes, data bytes.Bytes) own bytes.Bytes {
+    if lengthOf(key) > 64 return Hmac(Sum(key), data)
+    var inner = New()
+    inner.Write(padded(key, 54))
+    inner.Write(data)
+    var outer = New()
+    outer.Write(padded(key, 92))
+    outer.Write(inner.Sum())
+    outer.Sum()
+}
+
+fn padded(key bytes.Bytes, mask u64) own bytes.Bytes {
+    const size = lengthOf(key)
+    var out = builderOf(64)
+    var at u64 = 0
+    while at < 64 {
+        var byte u64 = 0
+        if at < size {
+            byte = byteAt(key, at)
+        }
+        writeByte(&out, byte ^ mask)
+        at += 1
+    }
+    finished(&out)
+}
+
+fn mix(&state vec.Words, block vec.Words) void {
+    var plan = block.Copy()
+    var index usize = 16
+    while index < 80 {
+        const word = plan.At(index - 3) ^ plan.At(index - 8) ^
+            plan.At(index - 14) ^ plan.At(index - 16)
+        plan.Push(bitops.Left32(word, 1))
+        index += 1
+    }
+    var a = state.At(0)
+    var b = state.At(1)
+    var c = state.At(2)
+    var d = state.At(3)
+    var e = state.At(4)
+    index = 0
+    while index < 80 {
+        const fed = pick(index, b, c, d) + e + plan.At(index)
+        const next = (bitops.Left32(a, 5) + fed) & 4294967295
+        e = d
+        d = c
+        c = bitops.Left32(b, 30)
+        b = a
+        a = next
+        index += 1
+    }
+    add(&state, 0, a)
+    add(&state, 1, b)
+    add(&state, 2, c)
+    add(&state, 3, d)
+    add(&state, 4, e)
+}
+
+fn add(&state vec.Words, index usize, value u64) void {
+    state.Set(index, bitops.Add32(state.At(index), value))
+}
+
+// Returns what a round makes of three words, with its constant.
+fn pick(index usize, b u64, c u64, d u64) u64 {
+    if index < 20 {
+        const rest = (b ^ 4294967295) & d
+        return ((b & c) | rest) + 0x5A827999
+    }
+    if index < 40 return (b ^ c ^ d) + 0x6ED9EBA1
+    if index < 60 {
+        return ((b & c) | (b & d) | (c & d)) + 0x8F1BBCDC
+    }
+    (b ^ c ^ d) + 0xCA62C1D6
+}
