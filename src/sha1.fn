@@ -1,13 +1,12 @@
 package sha1
 
-import bitops
+import std.bits
 import std.bytes
-import vec
 
 // Makes the digest of data that comes in parts.
 struct Hasher {
-    state vec.Words
-    plan vec.Words
+    state [5]u64
+    plan [16]u64
     // Holds how many bytes of the present block are read.
     filled u64
     total u64
@@ -25,12 +24,12 @@ struct Hasher {
 
     fn take(&self, byte u64) void {
         const place = usize.From(self.filled / 4)
-        const held = self.plan.At(place)
-        self.plan.Set(place, held | (byte << (24 - self.filled % 4 * 8)))
+        const held = self.plan[place]
+        self.plan[place] = held | (byte << (24 - self.filled % 4 * 8))
         self.filled += 1
         if self.filled == 64 {
-            const plan = replace self.plan with blank()
-            mix(&self.state, plan)
+            self.state = mix(self.state, self.plan)
+            self.plan = blank()
             self.filled = 0
         }
     }
@@ -38,8 +37,8 @@ struct Hasher {
     // Returns the digest of everything added so far. More can be added after.
     fn Sum(self) own bytes.Bytes {
         var last = Hasher {
-            state = self.state.Copy()
-            plan = self.plan.Copy()
+            state = self.state
+            plan = self.plan
             filled = self.filled
             total = self.total
         }
@@ -48,30 +47,28 @@ struct Hasher {
     }
 
     fn close(&self) void {
-        const bits = (self.total & 2305843009213693951) << 3
+        const length = (self.total & 2305843009213693951) << 3
         self.take(128)
         while self.filled != 56 {
             self.take(0)
         }
         var at u64 = 0
         while at < 8 {
-            self.take((bits >> (56 - at * 8)) & 255)
+            self.take((length >> (56 - at * 8)) & 255)
             at += 1
         }
     }
 }
 
-fn blank() vec.Words {
-    var out = vec.NewWords()
-    out.Resize(16, 0)
-    out
+fn blank() [16]u64 {
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 }
 
-fn digestOf(state vec.Words) own bytes.Bytes {
+fn digestOf(state [5]u64) own bytes.Bytes {
     var out = builderOf(20)
     var at u64 = 0
     while at < 20 {
-        const word = state.At(usize.From(at / 4))
+        const word = state[usize.From(at / 4)]
         writeByte(&out, (word >> (24 - at % 4 * 8)) & 255)
         at += 1
     }
@@ -114,12 +111,9 @@ fn byteAt(data bytes.Bytes, at u64) u64 {
 
 // Starts a digest.
 fn New() Hasher {
-    var state = vec.NewWords()
-    state.Push(0x67452301)
-    state.Push(0xEFCDAB89)
-    state.Push(0x98BADCFE)
-    state.Push(0x10325476)
-    state.Push(0xC3D2E1F0)
+    const state [5]u64 = [
+        0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0
+    ]
     Hasher { state = state plan = blank() filled = 0 total = 0 }
 }
 
@@ -158,40 +152,40 @@ fn padded(key bytes.Bytes, mask u64) own bytes.Bytes {
     finished(&out)
 }
 
-fn mix(&state vec.Words, block vec.Words) void {
-    var plan = block.Copy()
-    var index usize = 16
+// Works in a block of sixteen words.
+fn mix(state [5]u64, block [16]u64) [5]u64 {
+    // Holds the last sixteen words of the plan, each in the place of the one
+    // that it follows.
+    var plan = block
+    var a = state[0]
+    var b = state[1]
+    var c = state[2]
+    var d = state[3]
+    var e = state[4]
+    var index usize = 0
     while index < 80 {
-        const word = plan.At(index - 3) ^ plan.At(index - 8) ^
-            plan.At(index - 14) ^ plan.At(index - 16)
-        plan.Push(bitops.Left32(word, 1))
-        index += 1
-    }
-    var a = state.At(0)
-    var b = state.At(1)
-    var c = state.At(2)
-    var d = state.At(3)
-    var e = state.At(4)
-    index = 0
-    while index < 80 {
-        const fed = pick(index, b, c, d) + e + plan.At(index)
-        const next = (bitops.Left32(a, 5) + fed) & 4294967295
+        const place = index % 16
+        if index >= 16 {
+            const word = plan[(index - 3) % 16] ^ plan[(index - 8) % 16] ^
+                plan[(index - 14) % 16] ^ plan[place]
+            plan[place] = bits.Left32(word, 1)
+        }
+        const fed = pick(index, b, c, d) + e + plan[place]
+        const next = (bits.Left32(a, 5) + fed) & 4294967295
         e = d
         d = c
-        c = bitops.Left32(b, 30)
+        c = bits.Left32(b, 30)
         b = a
         a = next
         index += 1
     }
-    add(&state, 0, a)
-    add(&state, 1, b)
-    add(&state, 2, c)
-    add(&state, 3, d)
-    add(&state, 4, e)
-}
-
-fn add(&state vec.Words, index usize, value u64) void {
-    state.Set(index, bitops.Add32(state.At(index), value))
+    [
+        bits.Add32(state[0], a),
+        bits.Add32(state[1], b),
+        bits.Add32(state[2], c),
+        bits.Add32(state[3], d),
+        bits.Add32(state[4], e)
+    ]
 }
 
 // Returns what a round makes of three words, with its constant.
