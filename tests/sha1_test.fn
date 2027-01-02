@@ -1,10 +1,10 @@
 package sha1
 
+import std.array
 import std.bytes
 import std.fs
 import std.parse
 import std.text
-import vec
 
 fn hex(data bytes.Bytes) String {
     const digits = "0123456789abcdef"
@@ -36,8 +36,8 @@ fn sample(size u64) own bytes.Bytes {
     finished(&out)
 }
 
-fn cellsOf(line String) vec.Vec<String> {
-    var cells = vec.New<String>()
+fn cellsOf(line String) array.Array<String> {
+    var cells = array.New<String>()
     var start u64 = 0
     var at u64 = 0
     const whole = line + " "
@@ -51,11 +51,8 @@ fn cellsOf(line String) vec.Vec<String> {
     cells
 }
 
-fn cell(cells vec.Vec<String>, index usize) String {
-    const out = cells.At(index, text.Copy) else {
-        panic("cell")
-    }
-    out
+fn cell(cells array.Array<String>, index usize) String {
+    text.Copy(cells[index])
 }
 
 fn checkLine(line String) void {
